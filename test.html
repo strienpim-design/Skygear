@@ -1,0 +1,25 @@
+<!doctype html><html lang="nl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>SkyEar test</title>
+<style>body{background:#000;color:#ddd;font:15px system-ui;padding:14px}div{margin:8px 0;padding:8px;border:1px solid #333;border-radius:8px;word-break:break-all}.ok{color:#4ade80}.no{color:#f87171}</style></head>
+<body><h3>SkyEar verbindingstest</h3><div id="info"></div><div id="out">Bezig…</div>
+<script>
+const tests=[
+ ['zelfde site (index)',location.href],
+ ['github api',"https://api.github.com/zen"],
+ ['adsb.lol','https://api.adsb.lol/v2/point/52/5/50'],
+ ['airplanes.live','https://api.airplanes.live/v2/point/52/5/50'],
+ ['adsb.fi','https://opendata.adsb.fi/api/v2/lat/52/lon/5/dist/50'],
+ ['opensky','https://opensky-network.org/api/states/all?lamin=51.5&lomin=4.5&lamax=52.5&lomax=5.5'],
+ ['allorigins (github zen)','https://api.allorigins.win/raw?url='+encodeURIComponent('https://api.github.com/zen')],
+ ['allorigins (adsb.lol)','https://api.allorigins.win/raw?url='+encodeURIComponent('https://api.adsb.lol/v2/point/52/5/50')]
+];
+document.getElementById('info').textContent='Pagina: '+location.protocol+'//'+location.host+' | online: '+navigator.onLine;
+(async()=>{const o=document.getElementById('out');o.innerHTML='';
+ for(const [n,u] of tests){const d=document.createElement('div');d.textContent=n+' … bezig';o.appendChild(d);
+  const t0=Date.now();
+  try{const c=new AbortController(),to=setTimeout(()=>c.abort(),10000);
+   const r=await fetch(u,{signal:c.signal});const x=await r.text();clearTimeout(to);
+   d.className=r.ok?'ok':'no';d.textContent=n+': HTTP '+r.status+', '+x.length+' tekens, '+(Date.now()-t0)+' ms — '+x.slice(0,60).replace(/\s+/g,' ');
+  }catch(e){d.className='no';d.textContent=n+': MISLUKT ('+(e.name==='AbortError'?'te traag, 10s':e.message)+') na '+(Date.now()-t0)+' ms'}
+ }})();
+</script></body></html>
