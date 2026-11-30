@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="nl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000"><meta name="apple-mobile-web-app-capable" content="yes">
+<title>SkyEar</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#000;color:#ddd;font:14px system-ui,sans-serif}
+#map{position:absolute;inset:0;background:#000}
+.leaflet-tile-pane{filter:grayscale(1) contrast(1.6) brightness(.8)}
+.bar{position:absolute;z-index:999;top:env(safe-area-inset-top,0);left:0;right:0;display:flex;gap:6px;align-items:center;padding:8px;background:linear-gradient(#000c,#0000)}
+.bar b{letter-spacing:2px;margin-right:auto;color:#fff}
+button{background:#111;color:#ccc;border:1px solid #333;border-radius:18px;padding:8px 12px;font-size:13px}
+button.on{background:#1d6b3a;color:#fff;border-color:#2f9b57}
+#panel{position:absolute;z-index:999;left:0;right:0;bottom:0;background:#0b0b0bf2;border-top:1px solid #333;padding:12px 14px calc(12px + env(safe-area-inset-bottom,0));display:none;max-height:55%;overflow:auto}
+#panel img{width:100%;border-radius:8px;margin-top:8px}
+#panel h2{margin:0;font-size:20px;color:#fff}.g{color:#888;font-size:12px}
+.row{display:flex;gap:16px;margin-top:8px;flex-wrap:wrap}.row div{min-width:70px}.row span{display:block;color:#777;font-size:11px}
+#atc{position:absolute;z-index:999;top:calc(52px + env(safe-area-inset-top,0));left:8px;right:8px;display:none;gap:6px}
+#atc input{flex:1;background:#111;color:#ddd;border:1px solid #333;border-radius:8px;padding:8px}
+#status{right:10px;position:absolute;z-index:999;left:10px;bottom:calc(10px + env(safe-area-inset-bottom,0));font-size:12px;color:#888;text-shadow:0 0 4px #000}
+#heard{position:absolute;z-index:999;top:calc(96px + env(safe-area-inset-top,0));left:10px;right:10px;color:#8f8;font-size:12px;text-shadow:0 0 4px #000}
+.pl{transition:transform .2s}.pl svg{fill:#cfcfcf;stroke:#000;stroke-width:.5}.pl.sel svg{fill:#4ade80}
+</style></head><body>
+<div id="map"></div>
+<div class="bar"><b>SKYEAR</b><button id="bSet" onclick="setW()">⚙️</button><button id="bLoc" onclick="locate()">📍</button><button id="bAtc">🎧 ATC</button><button id="bAi">🤖 AI</button><button id="bWake">☀️ Aan</button></div>
+<div id="atc"><input id="url" placeholder="Plak LiveATC stream-URL (.mp3 / mount)"><button id="go">Speel</button></div>
+<audio id="a" crossorigin="anonymous"></audio>
+<div id="heard"></div><div id="status"></div>
+<div id="panel"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const map=L.map('map',{zoomControl:false}).setView([52.3,5],8);
+const E='https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+L.tileLayer(E+'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:16,maxZoom:14,attribution:'Tiles © Esri'}).addTo(map);
+L.tileLayer(E+'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:16,maxZoom:14}).addTo(map);
+let planes={},marks={},sel=null;
+const icon=(t,s)=>L.divIcon({className:'',iconSize:[26,26],iconAnchor:[13,13],html:`<div class="pl ${s?'sel':''}" style="transform:rotate(${t||0}deg)"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M12 2l2 7 8 5v2l-8-2v5l2 2v1l-4-1-4 1v-1l2-2v-5l-8 2v-2l8-5z"/></svg></div>`});
+let W=null;try{W=localStorage.getItem('skyear_worker')}catch(e){}
+function setW(){const v=prompt('Plak je Worker-URL (https://....workers.dev)',W||'');if(v){W=v.trim().replace(/\/+$/,'');try{localStorage.setItem('skyear_worker',W)}catch(e){}load()}}
+const wf=u=>fetch(W+'?fetch='+encodeURIComponent(u));
+async function getData(){
+  if(!W)return{errs:['tik op ⚙️ en plak je Worker-URL']};
+  const c=map.getCenter(),r=Math.max(10,Math.min(250,Math.round(map.getBounds().getNorthEast().distanceTo(c)/1852)));
+  try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),12000);
+    const res=await fetch(`${W}?lat=${c.lat.toFixed(3)}&lon=${c.lng.toFixed(3)}&r=${r}`,{signal:ac.signal});clearTimeout(to);
+    if(!res.ok)throw new Error('HTTP '+res.status);const j=await res.json();return{list:j.ac||[],n:'Worker'};
+  }catch(e){return{errs:['Worker: '+(e.name==='AbortError'?'te traag (12s)':e.message)]}}
+}
+async function loadInner(){
+  if(!Object.keys(planes).length)$('status').textContent='⏳ Vluchtdata laden…';
+  const d=await getData();
+  if(!d.list){$('status').textContent='⚠️ Geen vluchtdata → '+d.errs.join(' | ');return}
+  planes={};d.list.forEach(p=>{if(p.lat!=null&&p.lon!=null)planes[p.hex]=p});
+  for(const h in marks)if(!planes[h]){map.removeLayer(marks[h]);delete marks[h]}
+  for(const h in planes){const p=planes[h],ll=[p.lat,p.lon],s=h===sel;
+    if(marks[h]){marks[h].setLatLng(ll).setIcon(icon(p.track,s))}
+    else marks[h]=L.marker(ll,{icon:icon(p.track,s)}).addTo(map).on('click',()=>select(h));}
+  if(sel&&planes[sel])fill(planes[sel],true);
+  $('status').textContent='✈️ '+Object.keys(planes).length+' vliegtuigen ('+d.n+')';
+}
+let busy=false;async function load(){if(busy)return;busy=true;try{await loadInner()}finally{busy=false}}
+map.on('moveend',load);setInterval(load,6000);load();
+let me=null;
+function locate(){
+  if(!navigator.geolocation){$('status').textContent='Locatie niet ondersteund';return}
+  navigator.geolocation.getCurrentPosition(p=>{const ll=[p.coords.latitude,p.coords.longitude];map.setView(ll,9);
+    if(me)me.setLatLng(ll);else me=L.circleMarker(ll,{radius:6,color:'#fff',weight:2,fillColor:'#38bdf8',fillOpacity:1}).addTo(map)},
+    ()=>{$('status').textContent='📍 Locatie geweigerd. Sta locatie toe in je browserinstellingen.'},{timeout:10000,maximumAge:60000});
+}
+locate();if(!W)setTimeout(setW,800);
+const info={};
+async function select(h){sel=h;load();const p=planes[h];if(!p)return;$('panel').style.display='block';fill(p);
+  if(!info[h]){info[h]={};
+    try{const j=await (await wf('https://api.planespotters.net/pub/photos/hex/'+h)).json();const f=j.photos&&j.photos[0];if(f)info[h].photo=f}catch(e){}
+    const cs=(p.flight||'').trim();
+    if(cs)try{const j=await (await wf('https://api.adsbdb.com/v0/callsign/'+cs)).json();const fr=j.response&&j.response.flightroute;if(fr)info[h].route=fr}catch(e){}
+    if(sel===h&&planes[h])fill(planes[h]);}
+}
+function fill(p,keep){
+  const i=info[p.hex]||{},ph=i.photo,rt=i.route;
+  $('panel').innerHTML=`<h2>${(p.flight||'').trim()||p.hex}</h2><div class="g">${rt?`${rt.origin.municipality} (${rt.origin.iata_code}) → ${rt.destination.municipality} (${rt.destination.iata_code}) · ${rt.airline?rt.airline.name:''}`:''}</div>
+  <div class="row"><div><span>TYPE</span>${p.desc||p.t||'-'}</div><div><span>REG</span>${p.r||'-'}</div><div><span>HOOGTE</span>${p.alt_baro==='ground'?'grond':(p.alt_baro||'-')+' ft'}</div><div><span>SNELHEID</span>${Math.round(p.gs||0)} kt</div><div><span>KOERS</span>${Math.round(p.track||0)}°</div></div>
+  ${ph?`<img src="${ph.thumbnail_large.src}"><div class="g">© ${ph.photographer}</div>`:''}`;
+}
+map.on('click',()=>{sel=null;$('panel').style.display='none';load()});
+// ATC audio
+$('bAtc').onclick=()=>{const v=$('atc').style.display==='flex';$('atc').style.display=v?'none':'flex'};
+$('go').onclick=()=>{const a=$('a');if(!$('url').value)return;a.src=$('url').value;a.play().catch(e=>alert('Kan stream niet afspelen: '+e.message));$('bAtc').classList.add('on')};
+// Keep screen on
+let wl=null;$('bWake').onclick=async()=>{
+  if(wl){await wl.release();wl=null;$('bWake').classList.remove('on');return}
+  try{wl=await navigator.wakeLock.request('screen');$('bWake').classList.add('on');wl.onrelease=()=>{wl=null;$('bWake').classList.remove('on')}}catch(e){alert('Keep-screen-on niet ondersteund')}};
+// AI listener: speech -> callsign -> select plane
+const TEL={klm:'KLM',speedbird:'BAW',lufthansa:'DLH',ryanair:'RYR',easy:'EZY',transavia:'TRA',delta:'DAL',united:'UAL',american:'AAL',airfrance:'AFR',emirates:'UAE',turkish:'THY',wizz:'WZZ',cactus:'AWE',shamrock:'EIN',eurowings:'EWG',swiss:'SWR',austrian:'AUA',scandinavian:'SAS',finnair:'FIN',qatari:'QTR',etihad:'ETD',virgin:'VIR',tuifly:'TUI',corendon:'CAI',martinair:'MPH',cargolux:'CLX',fedex:'FDX',ups:'UPS'};
+const NUM={zero:0,one:1,two:2,three:3,tree:3,four:4,five:5,fife:5,six:6,seven:7,eight:8,nine:9,niner:9};
+const NATO='alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu'.split(' ');
+function compact(t){t=t.toLowerCase().replace(/air france/g,'airfrance').replace(/easy jet/g,'easy').replace(/tui fly/g,'tuifly');
+  return t.split(/[\s,.-]+/).map(w=>{if(TEL[w])return TEL[w];if(NUM[w]!=null)return NUM[w];if(/^\d+$/.test(w))return w;
+    const n=NATO.indexOf(w);if(n>=0&&w!=='delta')return String.fromCharCode(97+n).toUpperCase();return ''}).join('')}
+function match(t){const s=compact(t);if(s.length<4)return;
+  for(const h in planes){const c=(planes[h].flight||'').trim();if(c.length<4)continue;
+    if(s.includes(c)||s.includes(c.slice(0,3)+c.slice(-3))){$('heard').textContent='🎯 '+c+' ← "'+t+'"';select(h);map.panTo([planes[h].lat,planes[h].lon]);return}}
+  $('heard').textContent='👂 "'+t+'"'}
+let rec=null;$('bAi').onclick=()=>{
+  if(rec){rec.stop();rec=null;$('bAi').classList.remove('on');$('heard').textContent='';return}
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR)return alert('Spraakherkenning niet ondersteund. Gebruik Chrome.');
+  rec=new SR();rec.lang='en-US';rec.continuous=true;rec.interimResults=true;
+  rec.onresult=e=>{const r=e.results[e.results.length-1];match(r[0].transcript)};
+  rec.onend=()=>{if(rec)try{rec.start()}catch(e){}};rec.start();$('bAi').classList.add('on');$('heard').textContent='👂 AI luistert via microfoon…'};
+</script></body></html>
